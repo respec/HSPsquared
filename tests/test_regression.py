@@ -48,6 +48,7 @@ class RegressTest(RegressTestBase):
     [
         "test05ice",
         # "test05",
+        "test05monthly",
         # "test09",
         "test05daily",
         "test10",
