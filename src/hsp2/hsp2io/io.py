@@ -47,6 +47,7 @@ class IOManager:
         ts_source: bytes | str | Path | None = None,
         ts_target: bytes | str | Path | None = None,
         log: SupportsWriteLogging | None = None,
+        results_in_memory: bool = False,
     ) -> None:
         """
         Initialize the IOManager for HSP2 model IO operations.
@@ -100,6 +101,14 @@ class IOManager:
         log
             Object or file path to write log data to. Optional. Allowable sources
             are listed in the table above.
+        results_in_memory
+            Keep a copy of every result in memory until the end of the run, for
+            the operations that read it later through their linkages. By
+            default a result that is written at the step of the run keeps in
+            memory only the columns that are not saved to the time series
+            target, and `read_ts` reads the saved columns back from the target
+            when they are needed. Results written at a daily, monthly or annual
+            step (BINOUT) stay in memory as a whole either way.
 
         Attributes
         ----------
@@ -175,6 +184,13 @@ class IOManager:
                 self._log_file_path = io_combined.write_log.file_path
 
         self._in_memory = {}
+        self._results_in_memory = results_in_memory
+        # For results kept partly in the time series target: the index and the
+        # column order of the data frame that was written, and the last result
+        # read back, since the linkages of an operation often read the same
+        # result several times in a row.
+        self._result_layout = {}
+        self._last_result = (None, None)
 
     def _input(
         self,
@@ -286,9 +302,27 @@ class IOManager:
         **kwargs,
     ) -> None:
         key = (category, operation, segment, activity)
-        self._in_memory[key] = data_frame.copy(deep=True)
+        if self._last_result[0] == key:
+            self._last_result = (None, None)
+        drop_columns = [c for c in data_frame.columns if c not in save_columns]
+        if (
+            self._results_in_memory
+            or category != Category.RESULTS
+            or outstep != 2
+            or len(drop_columns) == len(data_frame.columns)
+        ):
+            self._in_memory[key] = data_frame.copy(deep=True)
+            self._result_layout.pop(key, None)
+        else:
+            # The saved columns are written at the step of the run, so read_ts
+            # can read them back from the target; only the others stay here.
+            if drop_columns:
+                self._in_memory[key] = data_frame[drop_columns].copy(deep=True)
+            else:
+                self._in_memory.pop(key, None)
+            self._result_layout[key] = (data_frame.index, list(data_frame.columns))
 
-        if drop_columns := [c for c in data_frame.columns if c not in save_columns]:
+        if drop_columns:
             data_frame = data_frame.drop(columns=drop_columns)
 
         if not isinstance(data_frame.index, pd.core.indexes.datetimes.DatetimeIndex):
@@ -377,6 +411,9 @@ class IOManager:
         *args,
         **kwargs,
     ) -> pd.DataFrame:
+        key = (category, operation, segment, activity)
+        if key in self._result_layout:
+            return self._read_result(key)
         data_frame = self._get_in_memory(category, operation, segment, activity)
         if data_frame is not None:
             return data_frame
@@ -394,6 +431,37 @@ class IOManager:
                 activity=activity,
             )
         return pd.DataFrame
+
+    def _read_result(self, key) -> pd.DataFrame:
+        """Rebuild a result whose saved columns are only in the target.
+
+        The data frame has the index and the column order of the one that was
+        written, with the saved columns read back from the target and the
+        others taken from memory.
+        """
+        last_key, last_frame = self._last_result
+        if last_key == key:
+            return last_frame.copy(deep=True)
+        index, columns = self._result_layout[key]
+        category, operation, segment, activity = key
+        saved = self._output(
+            None,
+            category=category,
+            operation=operation,
+            segment=segment,
+            activity=activity,
+        )
+        if saved is None:
+            raise KeyError(
+                f"RESULTS/{operation}_{segment}/{activity} is not in "
+                f"{self._output_file_path}"
+            )
+        data = {c: saved[c].to_numpy() for c in saved.columns}
+        if (kept := self._in_memory.get(key)) is not None:
+            data.update({c: kept[c].to_numpy() for c in kept.columns})
+        data_frame = pd.DataFrame(data, index=index, copy=True)[columns]
+        self._last_result = (key, data_frame)
+        return data_frame.copy(deep=True)
 
     def write_log(self, data_frame) -> None:
         self._log(data_frame)

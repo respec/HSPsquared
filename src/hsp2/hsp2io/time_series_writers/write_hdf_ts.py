@@ -58,9 +58,11 @@ def write_hdf_ts(
     elif category == Category.RESULTS:
         path = f"/RESULTS/{operation}_{segment}/{activity}"
 
-    if data_frame.empty:
+    if data_frame is None or data_frame.empty:
         with contextlib.suppress(KeyError):
             return pd.read_hdf(hdffile, path)
+        if data_frame is None:
+            return None
     complevel = kwargs.get("compress", 9)
 
     data_frame.to_hdf(
