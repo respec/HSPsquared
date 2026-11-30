@@ -51,6 +51,8 @@ class RegressTest(RegressTestBase):
         # "test09",
         "test05daily",
         "test10",
+        "test05start",
+        "test05start30",
         "test10specl",
         "test05atemp",
         "test05atemp2h",
